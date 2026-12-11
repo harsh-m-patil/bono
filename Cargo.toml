@@ -1,0 +1,23 @@
+[package]
+name = "bono"
+version = "0.1.0"
+edition = "2024"
+rust-version = "1.99.1"
+
+[dependencies]
+chrono = { version = "0.4", features = ["serde"] }
+dirs = "6"
+serde = { version = "1", features = ["derive"] }
+serde_json = "1"
+tempfile = "3"
+rune = { git = "https://github.com/anomalyco/rune", rev = "dac7b3d71e6ef413436785ab41dd86811c225957" }
+
+[patch.crates-io]
+winit = { git = "https://github.com/anomalyco/rune", rev = "dac7b3d71e6ef413436785ab41dd86811c225957" }
+sctk-adwaita = { git = "https://github.com/anomalyco/rune", rev = "dac7b3d71e6ef413436785ab41dd86811c225957" }
+parley_engine = { git = "https://github.com/anomalyco/rune", rev = "dac7b3d71e6ef413436785ab41dd86811c225957" }
+wgpu-hal = { git = "https://github.com/anomalyco/rune", rev = "dac7b3d71e6ef413436785ab41dd86811c225957" }
+naga = { git = "https://github.com/anomalyco/rune", rev = "dac7b3d71e6ef413436785ab41dd86811c225957" }
+
+[profile.dev]
+debug = 0

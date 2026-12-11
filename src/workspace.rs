@@ -1,0 +1,437 @@
+use std::{
+    fs::{self, File, OpenOptions},
+    io::{self, Write},
+    path::{Path, PathBuf},
+    time::Duration,
+};
+
+use chrono::{DateTime, Datelike, Days, Local, Months, NaiveDate, Utc};
+use rune::{Tx, edit::TextEdit};
+use serde::{Deserialize, Serialize};
+
+#[derive(Default, Deserialize, Serialize)]
+struct Workspace {
+    tasks: Vec<Task>,
+    sessions: Vec<Session>,
+}
+
+#[derive(Deserialize, Serialize)]
+pub struct Task {
+    pub title: String,
+    pub planned_minutes: Option<u32>,
+    pub done: bool,
+}
+
+#[derive(Deserialize, Serialize)]
+struct Session {
+    task: usize,
+    start: DateTime<Utc>,
+    seconds: u64,
+}
+
+struct Storage {
+    path: PathBuf,
+    _lock: File,
+}
+
+impl Storage {
+    fn open(path: PathBuf) -> io::Result<(Self, Workspace)> {
+        let parent = path
+            .parent()
+            .filter(|path| !path.as_os_str().is_empty())
+            .unwrap_or(Path::new("."));
+        fs::create_dir_all(parent)?;
+        let lock = OpenOptions::new()
+            .create(true)
+            .truncate(false)
+            .read(true)
+            .write(true)
+            .open(path.with_extension("lock"))?;
+        lock.try_lock().map_err(io::Error::from)?;
+        let workspace = match fs::read(&path) {
+            Ok(bytes) => serde_json::from_slice(&bytes)?,
+            Err(error) if error.kind() == io::ErrorKind::NotFound => Workspace::default(),
+            Err(error) => return Err(error),
+        };
+        Ok((Self { path, _lock: lock }, workspace))
+    }
+
+    fn save(&self, workspace: &Workspace) -> io::Result<()> {
+        let mut file = tempfile::NamedTempFile::new_in(
+            self.path
+                .parent()
+                .filter(|path| !path.as_os_str().is_empty())
+                .unwrap_or(Path::new(".")),
+        )?;
+        serde_json::to_writer(&mut file, workspace)?;
+        file.flush()?;
+        file.as_file().sync_all()?;
+        file.persist(&self.path)?;
+        Ok(())
+    }
+}
+
+#[derive(Clone, Copy, PartialEq, Default)]
+pub enum Filter {
+    #[default]
+    Open,
+    Done,
+    All,
+}
+
+impl Filter {
+    pub fn includes(self, task: &Task) -> bool {
+        match self {
+            Self::Open => !task.done,
+            Self::Done => task.done,
+            Self::All => true,
+        }
+    }
+}
+
+#[derive(Clone, Copy, PartialEq, Default)]
+pub enum Period {
+    #[default]
+    Today,
+    Week,
+    All,
+}
+
+fn local_timestamp(date: NaiveDate, hour: u32) -> i64 {
+    let boundary = date.and_hms_opt(hour, 0, 0).expect("valid hour");
+    // A timezone can skip a wall-clock boundary during a daylight-saving change.
+    (0..=48)
+        .find_map(|step| {
+            (boundary + chrono::TimeDelta::minutes(step * 30))
+                .and_local_timezone(Local)
+                .earliest()
+        })
+        .map_or_else(|| boundary.and_utc().timestamp(), |time| time.timestamp())
+}
+
+impl Period {
+    fn since(self, today: NaiveDate) -> i64 {
+        match self {
+            Self::Today => local_timestamp(today, 0),
+            Self::Week => local_timestamp(today - Days::new(6), 0),
+            Self::All => i64::MIN,
+        }
+    }
+}
+
+#[derive(Clone, Copy, Default, PartialEq)]
+pub enum Chart {
+    #[default]
+    Bars,
+    Share,
+    Trend,
+}
+
+pub struct TimeBucket {
+    pub label: String,
+    pub seconds: u64,
+}
+
+impl Session {
+    fn overlap(&self, start: i64, end: i64) -> u64 {
+        let session_start = self.start.timestamp();
+        let session_end = session_start.saturating_add(self.seconds.min(i64::MAX as u64) as i64);
+        session_end
+            .min(end)
+            .saturating_sub(session_start.max(start))
+            .max(0) as u64
+    }
+}
+
+struct Timer {
+    session: usize,
+    start: f64,
+}
+
+#[derive(Default)]
+pub struct State {
+    workspace: Workspace,
+    storage: Option<Storage>,
+    timer: Option<Timer>,
+    clock: f64,
+    pub storage_error: Option<String>,
+    pub draft_error: Option<&'static str>,
+    pub title: TextEdit,
+    pub estimate: TextEdit,
+    pub selected: Option<usize>,
+    pub filter: Filter,
+    pub period: Period,
+    pub chart: Chart,
+    pub editing: bool,
+    pub seconds: u64,
+}
+
+impl State {
+    pub fn load() -> Self {
+        let path = std::env::var_os("BONO_DATA_FILE")
+            .map(PathBuf::from)
+            .or_else(|| {
+                dirs::data_local_dir()
+                    .map(|directory| directory.join("bono").join("workspace.json"))
+            });
+        let mut state = Self::default();
+        match path
+            .ok_or_else(|| io::Error::other("No local data directory"))
+            .and_then(Storage::open)
+        {
+            Ok((storage, workspace)) => {
+                state.selected = workspace.tasks.iter().position(|task| !task.done);
+                state.workspace = workspace;
+                state.storage = Some(storage);
+            }
+            Err(error) => {
+                state.storage_error = Some(format!(
+                    "Could not open local workspace. Changes will stay in memory. {error}"
+                ));
+            }
+        }
+        state
+    }
+
+    pub fn tasks(&self) -> &[Task] {
+        &self.workspace.tasks
+    }
+
+    pub fn active(&self) -> Option<usize> {
+        self.timer
+            .as_ref()
+            .map(|timer| self.workspace.sessions[timer.session].task)
+    }
+
+    pub fn select(&mut self, task: usize) {
+        if self.editing && self.selected != Some(task) {
+            self.clear_draft();
+        }
+        self.selected = Some(task);
+    }
+
+    pub fn edit(&mut self, index: usize, tx: &mut Tx) {
+        let task = &self.workspace.tasks[index];
+        self.title.replace_text(&task.title);
+        self.estimate.replace_text(
+            task.planned_minutes
+                .map(|minutes| minutes.to_string())
+                .unwrap_or_default(),
+        );
+        self.selected = Some(index);
+        self.editing = true;
+        self.draft_error = None;
+        tx.focus("task-title", true);
+    }
+
+    pub fn submit(&mut self, tx: &mut Tx) {
+        let title = self.title.text.trim();
+        if title.is_empty() || title.chars().count() > 160 {
+            self.draft_error = Some("Enter a task name between 1 and 160 characters.");
+            tx.focus("task-title", true);
+            return;
+        }
+        let estimate = self.estimate.text.trim();
+        let planned_minutes = if estimate.is_empty() {
+            None
+        } else if let Ok(minutes @ 1..=1440) = estimate.parse::<u32>() {
+            Some(minutes)
+        } else {
+            self.draft_error = Some("Enter an estimate from 1 to 1440 minutes.");
+            tx.focus("task-estimate", true);
+            return;
+        };
+
+        if let Some(index) = self.selected.filter(|_| self.editing) {
+            let task = &mut self.workspace.tasks[index];
+            task.title = title.to_owned();
+            task.planned_minutes = planned_minutes;
+        } else {
+            self.selected = Some(self.workspace.tasks.len());
+            self.workspace.tasks.push(Task {
+                title: title.to_owned(),
+                planned_minutes,
+                done: false,
+            });
+            if self.filter == Filter::Done {
+                self.filter = Filter::Open;
+            }
+        }
+        self.clear_draft();
+        self.save();
+        tx.focus("task-title", true);
+    }
+
+    pub fn clear_draft(&mut self) {
+        self.title.replace_text("");
+        self.estimate.replace_text("");
+        self.draft_error = None;
+        self.editing = false;
+    }
+
+    pub fn toggle_done(&mut self, index: usize) {
+        let task = &mut self.workspace.tasks[index];
+        task.done = !task.done;
+        if task.done && self.active() == Some(index) {
+            self.stop();
+        } else {
+            self.save();
+        }
+    }
+
+    pub fn start(&mut self, tx: &mut Tx) {
+        let Some(task) = self.selected.filter(|&index| !self.tasks()[index].done) else {
+            return;
+        };
+        if self.timer.is_some() {
+            return;
+        }
+        self.seconds = 0;
+        self.timer = Some(Timer {
+            session: self.workspace.sessions.len(),
+            start: self.clock,
+        });
+        self.workspace.sessions.push(Session {
+            task,
+            start: Utc::now(),
+            seconds: 0,
+        });
+        tx.wake_after(Duration::from_secs(1));
+    }
+
+    pub fn stop(&mut self) {
+        self.tick();
+        if let Some(timer) = self.timer.take() {
+            if self.workspace.sessions[timer.session].seconds == 0 {
+                self.workspace.sessions.pop();
+            }
+            self.seconds = 0;
+            self.save();
+        }
+    }
+
+    fn tick(&mut self) -> bool {
+        let Some(timer) = &self.timer else {
+            return false;
+        };
+        let seconds = (self.clock - timer.start).max(0.0) as u64;
+        let previous = std::mem::replace(&mut self.seconds, seconds);
+        self.workspace.sessions[timer.session].seconds = seconds;
+        if seconds / 5 != previous / 5 {
+            self.save();
+        }
+        seconds != previous
+    }
+
+    pub fn poll(&mut self, now: f64, tx: &mut Tx) -> bool {
+        self.clock = now;
+        if self.timer.is_none() {
+            return false;
+        }
+        tx.wake_after(Duration::from_secs(1));
+        self.tick()
+    }
+
+    pub fn save(&mut self) {
+        if let Some(storage) = &self.storage {
+            self.storage_error = storage
+                .save(&self.workspace)
+                .err()
+                .map(|error| format!("Could not save changes. {error}"));
+        }
+    }
+
+    pub fn can_retry_save(&self) -> bool {
+        self.storage.is_some() && self.storage_error.is_some()
+    }
+
+    pub fn totals(&self, today: NaiveDate) -> Vec<u64> {
+        let since = self.period.since(today);
+        let mut totals = vec![0_u64; self.tasks().len()];
+        for session in &self.workspace.sessions {
+            if let Some(total) = totals.get_mut(session.task) {
+                *total = total.saturating_add(session.overlap(since, i64::MAX));
+            }
+        }
+        totals
+    }
+
+    pub fn trend(&self, today: NaiveDate) -> Vec<TimeBucket> {
+        let boundaries: Vec<(i64, String)> = match self.period {
+            Period::Today => (0..24)
+                .step_by(4)
+                .map(|hour| (local_timestamp(today, hour), format!("{hour:02}:00")))
+                .collect(),
+            Period::Week => (0..7)
+                .rev()
+                .map(|days| {
+                    let date = today - Days::new(days);
+                    (local_timestamp(date, 0), date.format("%a").to_string())
+                })
+                .collect(),
+            Period::All => {
+                let this_month = today.with_day(1).expect("first day of month");
+                std::iter::once((i64::MIN, "Earlier".into()))
+                    .chain((0..5).rev().map(|months| {
+                        let month = this_month - Months::new(months);
+                        (local_timestamp(month, 0), month.format("%b").to_string())
+                    }))
+                    .collect()
+            }
+        };
+        boundaries
+            .iter()
+            .enumerate()
+            .map(|(index, (start, label))| {
+                let end = boundaries.get(index + 1).map_or(i64::MAX, |(end, _)| *end);
+                let seconds = self
+                    .workspace
+                    .sessions
+                    .iter()
+                    .filter(|session| session.task < self.tasks().len())
+                    .map(|session| session.overlap(*start, end))
+                    .fold(0_u64, u64::saturating_add);
+                TimeBucket {
+                    label: label.clone(),
+                    seconds,
+                }
+            })
+            .collect()
+    }
+
+    pub fn example(&mut self) {
+        *self = Self::default();
+        self.workspace.tasks = [
+            ("Outline next week's priorities", 25, false),
+            ("Write project brief", 90, false),
+            ("Review design feedback", 45, false),
+            ("Clear inbox", 20, true),
+        ]
+        .into_iter()
+        .map(|(title, minutes, done)| Task {
+            title: title.into(),
+            planned_minutes: Some(minutes),
+            done,
+        })
+        .collect();
+        self.selected = Some(1);
+        self.period = Period::All;
+        self.filter = Filter::All;
+        self.workspace.sessions = [(1, 2688, 0), (2, 1080, 2), (3, 960, 4)]
+            .into_iter()
+            .map(|(task, seconds, days_ago)| Session {
+                task,
+                start: Utc::now()
+                    - chrono::TimeDelta::days(days_ago)
+                    - chrono::TimeDelta::seconds(seconds as i64),
+                seconds,
+            })
+            .collect();
+    }
+}
+
+impl Drop for State {
+    fn drop(&mut self) {
+        self.stop();
+    }
+}

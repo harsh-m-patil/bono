@@ -1,21 +1,19 @@
-use std::{
-    fs::{self, File, OpenOptions},
-    io::{self, Write},
-    path::{Path, PathBuf},
-    time::Duration,
-};
+mod storage;
+
+use std::{io, path::PathBuf, time::Duration};
 
 use chrono::{DateTime, Datelike, Days, Local, Months, NaiveDate, Utc};
 use rune::{Tx, edit::TextEdit};
 use serde::{Deserialize, Serialize};
+use storage::{SaveWorker, Storage};
 
-#[derive(Default, Deserialize, Serialize)]
+#[derive(Clone, Default, Deserialize, Serialize)]
 struct Workspace {
     tasks: Vec<Task>,
     sessions: Vec<Session>,
 }
 
-#[derive(Deserialize, Serialize)]
+#[derive(Clone, Deserialize, Serialize)]
 pub struct Task {
     pub title: String,
     pub planned_minutes: Option<u32>,
@@ -24,53 +22,11 @@ pub struct Task {
     pub tags: Vec<String>,
 }
 
-#[derive(Deserialize, Serialize)]
+#[derive(Clone, Deserialize, Serialize)]
 struct Session {
     task: usize,
     start: DateTime<Utc>,
     seconds: u64,
-}
-
-struct Storage {
-    path: PathBuf,
-    _lock: File,
-}
-
-impl Storage {
-    fn open(path: PathBuf) -> io::Result<(Self, Workspace)> {
-        let parent = path
-            .parent()
-            .filter(|path| !path.as_os_str().is_empty())
-            .unwrap_or(Path::new("."));
-        fs::create_dir_all(parent)?;
-        let lock = OpenOptions::new()
-            .create(true)
-            .truncate(false)
-            .read(true)
-            .write(true)
-            .open(path.with_extension("lock"))?;
-        lock.try_lock().map_err(io::Error::from)?;
-        let workspace = match fs::read(&path) {
-            Ok(bytes) => serde_json::from_slice(&bytes)?,
-            Err(error) if error.kind() == io::ErrorKind::NotFound => Workspace::default(),
-            Err(error) => return Err(error),
-        };
-        Ok((Self { path, _lock: lock }, workspace))
-    }
-
-    fn save(&self, workspace: &Workspace) -> io::Result<()> {
-        let mut file = tempfile::NamedTempFile::new_in(
-            self.path
-                .parent()
-                .filter(|path| !path.as_os_str().is_empty())
-                .unwrap_or(Path::new(".")),
-        )?;
-        serde_json::to_writer(&mut file, workspace)?;
-        file.flush()?;
-        file.as_file().sync_all()?;
-        file.persist(&self.path)?;
-        Ok(())
-    }
 }
 
 #[derive(Clone, Copy, PartialEq, Default)]
@@ -195,7 +151,7 @@ pub struct CommandPalette {
 #[derive(Default)]
 pub struct State {
     workspace: Workspace,
-    storage: Option<Storage>,
+    storage: Option<SaveWorker>,
     timer: Option<Timer>,
     clock: f64,
     visible_minute: i64,
@@ -232,7 +188,14 @@ impl State {
             Ok((storage, workspace)) => {
                 state.selected = workspace.tasks.iter().position(|task| !task.done);
                 state.workspace = workspace;
-                state.storage = Some(storage);
+                match SaveWorker::start(storage) {
+                    Ok(worker) => state.storage = Some(worker),
+                    Err(error) => {
+                        state.storage_error = Some(format!(
+                            "Could not start workspace saves. Changes will stay in memory. {error}"
+                        ));
+                    }
+                }
             }
             Err(error) => {
                 state.storage_error = Some(format!(
@@ -405,9 +368,6 @@ impl State {
         let seconds = (self.clock - timer.start).max(0.0) as u64;
         let previous = std::mem::replace(&mut self.seconds, seconds);
         self.workspace.sessions[timer.session].seconds = seconds;
-        if seconds / 5 != previous / 5 {
-            self.save();
-        }
         seconds != previous
     }
 
@@ -415,21 +375,36 @@ impl State {
         self.clock = now;
         let timestamp = Utc::now().timestamp();
         let minute = timestamp.div_euclid(60);
-        let minute_changed = std::mem::replace(&mut self.visible_minute, minute) != minute;
-        if self.timer.is_none() {
+        let mut changed = std::mem::replace(&mut self.visible_minute, minute) != minute;
+        if self.timer.is_some() {
+            let previous = self.seconds;
+            changed |= self.tick();
+            if self.seconds / 5 != previous / 5 {
+                self.save();
+            }
+            tx.wake_after(Duration::from_secs(1));
+        } else {
             tx.wake_after(Duration::from_secs((60 - timestamp.rem_euclid(60)) as u64));
-            return minute_changed;
         }
-        tx.wake_after(Duration::from_secs(1));
-        self.tick() || minute_changed
+        if let Some(storage) = &self.storage {
+            let (pending, result) = storage.status();
+            if let Some(result) = result {
+                let error = result
+                    .err()
+                    .map(|error| format!("Could not save changes. {error}"));
+                changed |= self.storage_error != error;
+                self.storage_error = error;
+            }
+            if pending {
+                tx.wake_after(Duration::from_millis(50));
+            }
+        }
+        changed
     }
 
     pub fn save(&mut self) {
         if let Some(storage) = &self.storage {
-            self.storage_error = storage
-                .save(&self.workspace)
-                .err()
-                .map(|error| format!("Could not save changes. {error}"));
+            storage.submit(self.workspace.clone());
         }
     }
 

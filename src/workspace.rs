@@ -20,6 +20,8 @@ pub struct Task {
     pub title: String,
     pub planned_minutes: Option<u32>,
     pub done: bool,
+    #[serde(default, skip_serializing_if = "Vec::is_empty")]
+    pub tags: Vec<String>,
 }
 
 #[derive(Deserialize, Serialize)]
@@ -149,6 +151,14 @@ struct Timer {
 }
 
 #[derive(Default)]
+pub struct CommandPalette {
+    pub open: bool,
+    pub query: TextEdit,
+    pub selected: usize,
+    pub return_focus: Option<String>,
+}
+
+#[derive(Default)]
 pub struct State {
     workspace: Workspace,
     storage: Option<Storage>,
@@ -158,11 +168,14 @@ pub struct State {
     pub draft_error: Option<&'static str>,
     pub title: TextEdit,
     pub estimate: TextEdit,
+    pub tags: TextEdit,
+    pub tag_filter: Option<String>,
     pub selected: Option<usize>,
     pub filter: Filter,
     pub period: Period,
     pub chart: Chart,
-    pub editing: bool,
+    pub editing: Option<usize>,
+    pub palette: CommandPalette,
     pub seconds: u64,
 }
 
@@ -204,9 +217,6 @@ impl State {
     }
 
     pub fn select(&mut self, task: usize) {
-        if self.editing && self.selected != Some(task) {
-            self.clear_draft();
-        }
         self.selected = Some(task);
     }
 
@@ -218,8 +228,9 @@ impl State {
                 .map(|minutes| minutes.to_string())
                 .unwrap_or_default(),
         );
+        self.tags.replace_text(task.tags.join(", "));
         self.selected = Some(index);
-        self.editing = true;
+        self.editing = Some(index);
         self.draft_error = None;
         tx.focus("task-title", true);
     }
@@ -242,16 +253,52 @@ impl State {
             return;
         };
 
-        if let Some(index) = self.selected.filter(|_| self.editing) {
+        let mut tags = Vec::new();
+        for tag in self
+            .tags
+            .text
+            .split(',')
+            .map(str::trim)
+            .filter(|tag| !tag.is_empty())
+        {
+            let tag = tag.to_lowercase();
+            if tags.contains(&tag) {
+                continue;
+            }
+            if tags.len() == 8 || tag.chars().count() > 24 {
+                self.draft_error = Some("Use up to 8 tags, with up to 24 characters each.");
+                tx.focus("task-tags", true);
+                return;
+            }
+            tags.push(tag);
+        }
+
+        if let Some(index) = self.editing {
             let task = &mut self.workspace.tasks[index];
             task.title = title.to_owned();
             task.planned_minutes = planned_minutes;
+            task.tags = tags;
+            if self
+                .tag_filter
+                .as_ref()
+                .is_some_and(|tag| !self.known_tags().contains(&tag.as_str()))
+            {
+                self.tag_filter = None;
+            }
         } else {
+            if self
+                .tag_filter
+                .as_ref()
+                .is_some_and(|tag| !tags.contains(tag))
+            {
+                self.tag_filter = None;
+            }
             self.selected = Some(self.workspace.tasks.len());
             self.workspace.tasks.push(Task {
                 title: title.to_owned(),
                 planned_minutes,
                 done: false,
+                tags,
             });
             if self.filter == Filter::Done {
                 self.filter = Filter::Open;
@@ -265,8 +312,9 @@ impl State {
     pub fn clear_draft(&mut self) {
         self.title.replace_text("");
         self.estimate.replace_text("");
+        self.tags.replace_text("");
         self.draft_error = None;
-        self.editing = false;
+        self.editing = None;
     }
 
     pub fn toggle_done(&mut self, index: usize) {
@@ -283,9 +331,14 @@ impl State {
         let Some(task) = self.selected.filter(|&index| !self.tasks()[index].done) else {
             return;
         };
-        if self.timer.is_some() {
+        self.start_task(task, tx);
+    }
+
+    pub fn start_task(&mut self, task: usize, tx: &mut Tx) {
+        if self.tasks()[task].done || self.timer.is_some() {
             return;
         }
+        self.selected = Some(task);
         self.seconds = 0;
         self.timer = Some(Timer {
             session: self.workspace.sessions.len(),
@@ -345,6 +398,47 @@ impl State {
         self.storage.is_some() && self.storage_error.is_some()
     }
 
+    pub fn known_tags(&self) -> Vec<&str> {
+        let mut tags: Vec<_> = self
+            .tasks()
+            .iter()
+            .flat_map(|task| task.tags.iter().map(String::as_str))
+            .collect();
+        tags.sort_unstable();
+        tags.dedup();
+        tags
+    }
+
+    pub fn includes_task(&self, task: &Task) -> bool {
+        self.filter.includes(task)
+            && self
+                .tag_filter
+                .as_ref()
+                .is_none_or(|tag| task.tags.contains(tag))
+    }
+
+    pub fn recent_sessions(&self) -> impl Iterator<Item = (usize, &Task, DateTime<Local>, u64)> {
+        let running = self.timer.as_ref().map(|timer| timer.session);
+        self.workspace
+            .sessions
+            .iter()
+            .enumerate()
+            .rev()
+            .filter_map(move |(index, session)| {
+                if session.seconds == 0 || running == Some(index) {
+                    return None;
+                }
+                self.tasks().get(session.task).map(|task| {
+                    (
+                        index,
+                        task,
+                        session.start.with_timezone(&Local),
+                        session.seconds,
+                    )
+                })
+            })
+    }
+
     pub fn totals(&self, today: NaiveDate) -> Vec<u64> {
         let since = self.period.since(today);
         let mut totals = vec![0_u64; self.tasks().len()];
@@ -402,22 +496,33 @@ impl State {
     pub fn example(&mut self) {
         *self = Self::default();
         self.workspace.tasks = [
-            ("Outline next week's priorities", 25, false),
-            ("Write project brief", 90, false),
-            ("Review design feedback", 45, false),
-            ("Clear inbox", 20, true),
+            (
+                "Outline next week's priorities",
+                25,
+                false,
+                &["planning"][..],
+            ),
+            (
+                "Write project brief",
+                90,
+                false,
+                &["writing", "deep work"][..],
+            ),
+            ("Review design feedback", 45, false, &["design"][..]),
+            ("Clear inbox", 20, true, &["admin"][..]),
         ]
         .into_iter()
-        .map(|(title, minutes, done)| Task {
+        .map(|(title, minutes, done, tags)| Task {
             title: title.into(),
             planned_minutes: Some(minutes),
             done,
+            tags: tags.iter().map(|tag| (*tag).to_owned()).collect(),
         })
         .collect();
         self.selected = Some(1);
         self.period = Period::All;
         self.filter = Filter::All;
-        self.workspace.sessions = [(1, 2688, 0), (2, 1080, 2), (3, 960, 4)]
+        self.workspace.sessions = [(3, 960, 4), (2, 1080, 2), (1, 2688, 0)]
             .into_iter()
             .map(|(task, seconds, days_ago)| Session {
                 task,

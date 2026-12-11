@@ -14,7 +14,9 @@ cargo run --locked
 
 On NixOS, enter the supplied development shell with `nix develop` first. If the app is already built, launch it with `nix develop .#runtime --command ./target/debug/bono`.
 
-Add a task and optionally enter an estimate in minutes. Select a task to start its timer or edit its details. Stopping the timer or completing the active task logs the elapsed time. Time breakdown has three views for today, the last seven calendar days, or all time. Bars compare tasks, Share shows the proportion spent on each task, and Trend groups tracked time by hour block, day, or month.
+Add a task with an optional estimate in minutes and comma-separated tags. Use the tag filters to narrow the queue. Start focus directly from a task row or select a task to edit it. Stopping the timer or completing the active task logs the elapsed time. Time breakdown has three views for today, the last seven calendar days, or all time. Bars compare tasks, Share shows the proportion spent on each task, and Trend groups tracked time by hour block, day, or month.
+
+Press `Ctrl+K` (`Cmd+K` on macOS) to search tasks, tags, and actions. Use the arrow keys to move, Enter to run the highlighted item, and Escape to close the palette.
 
 Bono starts with an empty workspace. Tasks and time are stored on this machine in `bono/workspace.json` inside the platform's local application data directory. Set `BONO_DATA_FILE` to use a different file.
 

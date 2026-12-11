@@ -15,7 +15,8 @@ fn main() {
         ],
         families: ("Geist", "Geist Mono"),
         poll: Some(State::poll),
+        on_key: Some(ui::on_key),
         scenes: &[("example", State::example)],
-        ..AppSpec::new("Bono", (1080.0, 780.0), State::load, ui::view)
+        ..AppSpec::new("Bono", (1160.0, 850.0), State::load, ui::view)
     });
 }

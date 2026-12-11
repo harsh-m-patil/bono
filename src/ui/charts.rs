@@ -1,9 +1,9 @@
-use rune::{El, col, el, row};
+use rune::{El, LineCap, Shape, canvas_with, col, el, row};
 
-use super::{ACTIVE, BLUE, BORDER, INK, LABEL, META, MUTED, color, duration, label};
+use super::{ACCENT, ACTIVE, BORDER, INK, LABEL, META, MUTED, color, duration, label};
 use crate::workspace::{State, TimeBucket};
 
-const SHARE_COLORS: [&str; 5] = ["#62a8ff", "#3578c9", "#9ac5ff", "#265388", "#666666"];
+const SHARE_COLORS: [&str; 5] = ["#99c0ff", "#5c8cd3", "#43679c", "#adbcd4", "#69768a"];
 
 fn ranked(totals: &[u64]) -> Vec<(usize, u64)> {
     let mut entries: Vec<_> = totals
@@ -42,7 +42,7 @@ pub(super) fn bars(state: &State, totals: &[u64], total: u64) -> El {
                         el().w_frac(seconds as f32 / total as f32)
                             .h_full()
                             .radius(2.5)
-                            .fill(color(BLUE)),
+                            .fill(color(ACCENT)),
                     ),
                 ),
         );
@@ -112,42 +112,64 @@ pub(super) fn trend(buckets: &[TimeBucket]) -> El {
         .max()
         .unwrap_or(0)
         .max(1);
-    let mut timeline = row().w_full().gap(4.0);
+    let fractions: Vec<_> = buckets
+        .iter()
+        .map(|bucket| bucket.seconds as f32 / peak as f32)
+        .collect();
+    let plot = canvas_with(move |[width, height], _| {
+        let mut shape = Shape::new();
+        let baseline = height - 1.0;
+        for tick in 0..=4 {
+            let y = 1.0 + (baseline - 1.0) * tick as f32 / 4.0;
+            shape = shape.line([0.0, y], [width, y], 1.0, LineCap::Butt, color(BORDER));
+        }
+        let column = width / fractions.len().max(1) as f32;
+        let bar_width = (column * 0.48).min(26.0);
+        for (index, &fraction) in fractions.iter().enumerate() {
+            if fraction > 0.0 {
+                let bar_height = ((baseline - 2.0) * fraction).max(1.0);
+                let x = column * (index as f32 + 0.5) - bar_width / 2.0;
+                shape = shape.rounded_rect(
+                    [x, baseline - bar_height, bar_width, bar_height],
+                    2.0,
+                    color(ACCENT),
+                );
+            }
+        }
+        shape
+    })
+    .w_full()
+    .h(94.0);
+    let mut values = row().w_full();
+    let mut periods = row().w_full();
     for bucket in buckets {
-        let fraction = bucket.seconds as f32 / peak as f32;
-        let compact = match bucket.seconds {
-            0 => "0m".to_owned(),
-            1..=59 => "<1m".to_owned(),
-            60..=3599 => format!("{}m", bucket.seconds / 60),
-            _ => format!("{:.1}h", bucket.seconds as f64 / 3600.0),
+        let compact = if bucket.seconds < 3600 {
+            duration(bucket.seconds)
+        } else {
+            format!("{:.1}h", bucket.seconds as f64 / 3600.0)
         };
-        timeline = timeline.child(
-            col()
-                .grow(1.0)
+        values = values.child(
+            el().grow(1.0)
                 .flex_basis(0.0)
                 .min_w(0.0)
-                .items_center()
-                .gap(6.0)
+                .center()
                 .role("group")
                 .label(format!("{}, {}", bucket.label, duration(bucket.seconds)))
-                .child(label(compact, META, MUTED))
-                .child(
-                    col()
-                        .w_full()
-                        .h(64.0)
-                        .items_center()
-                        .justify_end()
-                        .border_sides([0.0, 0.0, 1.0, 0.0], color(BORDER))
-                        .child(
-                            el().w_frac(0.52)
-                                .max_w(24.0)
-                                .h(63.0 * fraction)
-                                .radius(2.0)
-                                .fill(color(BLUE)),
-                        ),
-                )
+                .child(label(compact, META, MUTED)),
+        );
+        periods = periods.child(
+            el().grow(1.0)
+                .flex_basis(0.0)
+                .min_w(0.0)
+                .center()
                 .child(label(&bucket.label, LABEL, MUTED)),
         );
     }
-    col().w_full().padding(16.0).child(timeline)
+    col()
+        .w_full()
+        .padding(16.0)
+        .gap(7.0)
+        .child(values)
+        .child(plot)
+        .child(periods)
 }

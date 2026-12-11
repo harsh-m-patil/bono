@@ -134,13 +134,41 @@ pub struct TimeBucket {
     pub seconds: u64,
 }
 
+pub struct DaySession {
+    pub index: usize,
+    pub task: usize,
+    pub start: DateTime<Local>,
+    pub end: DateTime<Local>,
+    pub seconds: u64,
+    pub span: [f32; 2],
+    pub running: bool,
+}
+
+pub struct DayTimeline {
+    pub hours: [f32; 7],
+    pub now: Option<(f32, DateTime<Local>)>,
+    pub sessions: Vec<DaySession>,
+}
+
+impl DayTimeline {
+    pub fn total(&self) -> u64 {
+        self.sessions
+            .iter()
+            .fold(0, |sum, session| sum.saturating_add(session.seconds))
+    }
+}
+
 impl Session {
+    fn end(&self) -> i64 {
+        self.start
+            .timestamp()
+            .saturating_add(self.seconds.min(i64::MAX as u64) as i64)
+    }
+
     fn overlap(&self, start: i64, end: i64) -> u64 {
-        let session_start = self.start.timestamp();
-        let session_end = session_start.saturating_add(self.seconds.min(i64::MAX as u64) as i64);
-        session_end
+        self.end()
             .min(end)
-            .saturating_sub(session_start.max(start))
+            .saturating_sub(self.start.timestamp().max(start))
             .max(0) as u64
     }
 }
@@ -164,6 +192,9 @@ pub struct State {
     storage: Option<Storage>,
     timer: Option<Timer>,
     clock: f64,
+    visible_minute: i64,
+    pub timeline_date: Option<NaiveDate>,
+    pub timeline_session: Option<usize>,
     pub storage_error: Option<String>,
     pub draft_error: Option<&'static str>,
     pub title: TextEdit,
@@ -232,6 +263,7 @@ impl State {
         self.selected = Some(index);
         self.editing = Some(index);
         self.draft_error = None;
+        tx.scroll_into_view("task-title");
         tx.focus("task-title", true);
     }
 
@@ -378,11 +410,15 @@ impl State {
 
     pub fn poll(&mut self, now: f64, tx: &mut Tx) -> bool {
         self.clock = now;
+        let timestamp = Utc::now().timestamp();
+        let minute = timestamp.div_euclid(60);
+        let minute_changed = std::mem::replace(&mut self.visible_minute, minute) != minute;
         if self.timer.is_none() {
-            return false;
+            tx.wake_after(Duration::from_secs((60 - timestamp.rem_euclid(60)) as u64));
+            return minute_changed;
         }
         tx.wake_after(Duration::from_secs(1));
-        self.tick()
+        self.tick() || minute_changed
     }
 
     pub fn save(&mut self) {
@@ -448,6 +484,72 @@ impl State {
             }
         }
         totals
+    }
+
+    pub fn task_time_on(&self, task: usize, date: NaiveDate) -> u64 {
+        let start = local_timestamp(date, 0);
+        let end = date
+            .succ_opt()
+            .map_or(start, |next| local_timestamp(next, 0));
+        self.workspace
+            .sessions
+            .iter()
+            .filter(|session| session.task == task)
+            .fold(0, |sum, session| {
+                sum.saturating_add(session.overlap(start, end))
+            })
+    }
+
+    pub fn day_timeline(&self, date: NaiveDate, now: DateTime<Local>) -> DayTimeline {
+        let start = local_timestamp(date, 0);
+        let end = date
+            .succ_opt()
+            .map_or(start, |next| local_timestamp(next, 0));
+        let fraction =
+            |time| ((time - start) as f64 / (end - start).max(1) as f64).clamp(0.0, 1.0) as f32;
+        let hours = std::array::from_fn(|index| {
+            if index == 6 {
+                1.0
+            } else {
+                fraction(local_timestamp(date, index as u32 * 4))
+            }
+        });
+        let running = self.timer.as_ref().map(|timer| timer.session);
+        let mut sessions: Vec<_> = self
+            .workspace
+            .sessions
+            .iter()
+            .enumerate()
+            .filter_map(|(index, session)| {
+                let from = session.start.timestamp().max(start);
+                let to = session.end().min(end);
+                if session.task >= self.tasks().len()
+                    || from >= end
+                    || (from >= to && running != Some(index))
+                {
+                    return None;
+                }
+                // A running timer started before this day only appears if it has reached this day.
+                if to < from {
+                    return None;
+                }
+                Some(DaySession {
+                    index,
+                    task: session.task,
+                    start: DateTime::from_timestamp(from, 0)?.with_timezone(&Local),
+                    end: DateTime::from_timestamp(to, 0)?.with_timezone(&Local),
+                    seconds: to.saturating_sub(from) as u64,
+                    span: [fraction(from), fraction(to)],
+                    running: running == Some(index),
+                })
+            })
+            .collect();
+        sessions.sort_by_key(|session| session.start);
+        DayTimeline {
+            hours,
+            now: (now.date_naive() == date).then(|| (fraction(now.timestamp()), now)),
+            sessions,
+        }
     }
 
     pub fn trend(&self, today: NaiveDate) -> Vec<TimeBucket> {
@@ -522,16 +624,35 @@ impl State {
         self.selected = Some(1);
         self.period = Period::All;
         self.filter = Filter::All;
-        self.workspace.sessions = [(3, 960, 4), (2, 1080, 2), (1, 2688, 0)]
+        self.workspace.sessions = [(3, 960, 4), (2, 1080, 2)]
             .into_iter()
             .map(|(task, seconds, days_ago)| Session {
                 task,
-                start: Utc::now()
-                    - chrono::TimeDelta::days(days_ago)
-                    - chrono::TimeDelta::seconds(seconds as i64),
+                start: Utc::now() - chrono::TimeDelta::days(days_ago),
                 seconds,
             })
             .collect();
+        let now = Utc::now();
+        let start = local_timestamp(now.with_timezone(&Local).date_naive(), 0);
+        let available = now.timestamp().saturating_sub(start);
+        self.workspace.sessions.extend(
+            [
+                (3, 0.43, 1320),
+                (1, 0.53, 2580),
+                (0, 0.67, 1440),
+                (1, 0.75, 1920),
+                (2, 0.88, 1560),
+            ]
+            .into_iter()
+            .filter_map(|(task, point, length)| {
+                let timestamp = start + (available as f64 * point) as i64;
+                Some(Session {
+                    task,
+                    start: DateTime::from_timestamp(timestamp, 0)?,
+                    seconds: length.min(now.timestamp().saturating_sub(timestamp)) as u64,
+                })
+            }),
+        );
     }
 }
 

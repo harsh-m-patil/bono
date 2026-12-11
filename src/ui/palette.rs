@@ -153,7 +153,10 @@ fn close(state: &mut State, tx: &mut Tx) {
 fn run(state: &mut State, action: Action, tx: &mut Tx) {
     close(state, tx);
     match action {
-        Action::NewTask => tx.focus("task-title", true),
+        Action::NewTask => {
+            tx.scroll_into_view("task-title");
+            tx.focus("task-title", true);
+        }
         Action::StartFocus => state.start(tx),
         Action::StopFocus => state.stop(),
         Action::Filter(filter) => {

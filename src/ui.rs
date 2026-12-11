@@ -1,6 +1,7 @@
 mod charts;
 mod icons;
 mod palette;
+mod timeline;
 
 use chrono::{Local, NaiveDate};
 use icons::{Icon, dial, icon};
@@ -172,24 +173,6 @@ fn section_title(kind: Icon, caption: &str) -> El {
         .gap(9.0)
         .child(icon(kind, MUTED))
         .child(heading(caption, 2, HEADING))
-}
-
-fn metric(kind: Icon, caption: &str, value: String) -> El {
-    col()
-        .grow(1.0)
-        .flex_basis(0.0)
-        .min_w(0.0)
-        .px(16.0)
-        .py(12.0)
-        .gap(4.0)
-        .child(
-            row()
-                .center_y()
-                .gap(7.0)
-                .child(icon(kind, MUTED))
-                .child(label(caption, LABEL, MUTED)),
-        )
-        .child(label(value, FIGURE, INK).max_lines(1))
 }
 
 fn action_icon(
@@ -601,7 +584,7 @@ fn task_list(state: &State) -> El {
         .child(list)
 }
 
-fn focus_panel(state: &State) -> El {
+fn focus_panel(state: &State, today: NaiveDate) -> El {
     let active = state.active();
     let target = active.or(state.selected);
     let task = target.map(|index| &state.tasks()[index]);
@@ -663,7 +646,8 @@ fn focus_panel(state: &State) -> El {
             [(0.0, color(FOCUS_SURFACE)), (1.0, color(ACCENT_SURFACE))],
         )
         .padding(17.0)
-        .gap(13.0)
+        .gap(10.0)
+        .justify_between()
         .child(
             row()
                 .w_full()
@@ -717,6 +701,23 @@ fn focus_panel(state: &State) -> El {
                 .child(dial(progress, dial_center)),
         )
         .child(actions)
+        .child(if let Some(index) = target {
+            col().w_full().gap(8.).child(divider()).child(
+                row()
+                    .w_full()
+                    .justify_between()
+                    .center_y()
+                    .gap(6.)
+                    .child(label("On this task today", LABEL, MUTED))
+                    .child(label(
+                        duration(state.task_time_on(index, today)),
+                        META,
+                        ACCENT,
+                    )),
+            )
+        } else {
+            el()
+        })
 }
 
 fn recent_sessions(state: &State, today: NaiveDate) -> El {
@@ -862,6 +863,7 @@ pub fn on_key(state: &mut State, key: &KeyEvent, tx: &mut Tx) -> bool {
     }
     if key.is_command('n') {
         tx.instant();
+        tx.scroll_into_view("task-title");
         tx.focus("task-title", true);
         return true;
     }
@@ -877,7 +879,8 @@ pub fn on_key(state: &mut State, key: &KeyEvent, tx: &mut Tx) -> bool {
 pub fn view(state: &State, cx: &mut Cx<State>) -> El {
     let wide = cx.window_size().0 >= 860.0;
     let gutter = if wide { 30.0 } else { 18.0 };
-    let today = Local::now().date_naive();
+    let now = Local::now();
+    let today = now.date_naive();
     let date = today.format("%a, %b %-d").to_string();
     let header = row()
         .w_full()
@@ -922,61 +925,41 @@ pub fn view(state: &State, cx: &mut Cx<State>) -> El {
         .map(|task| u64::from(task.planned_minutes.unwrap_or_default()) * 60)
         .sum();
     let done = state.tasks().iter().filter(|task| task.done).count();
-    let vertical_rule = || el().w(1.0).h(37.0).fill(color(BORDER));
-    let summary = row()
-        .w_full()
-        .center_y()
-        .child(metric(Icon::Tasks, "Planned", duration(planned)))
-        .child(vertical_rule())
-        .child(metric(
-            Icon::Check,
-            "Completed",
-            format!("{done}/{}", state.tasks().len()),
-        ))
-        .child(vertical_rule())
-        .child(metric(
-            Icon::Clock,
-            match state.period {
-                Period::Today => "Today",
-                Period::Week => "Past 7 days",
-                Period::All => "All time",
-            },
-            duration(tracked),
-        ));
-
     let tasks = task_list(state);
-    let focus = focus_panel(state);
+    let focus = focus_panel(state, today);
     let activity = breakdown(state, &totals, tracked, today);
     let recent = recent_sessions(state, today);
+    let day = timeline::view(state, now);
+    let hero = if cx.window_size().0 >= 1040.0 {
+        row()
+            .w_full()
+            .gap(14.)
+            .items_stretch()
+            .child(col().grow(1.).min_w(0.).child(day.grow(1.)))
+            .child(col().w(348.).min_w(348.).child(focus.grow(1.)))
+    } else {
+        col().w_full().gap(14.).child(day).child(focus)
+    };
     let columns = if wide {
         row()
             .w_full()
-            .gap(16.0)
+            .gap(14.)
             .items_start()
+            .child(col().grow(11.).flex_basis(0.).min_w(0.).child(tasks))
             .child(
                 col()
-                    .grow(11.0)
-                    .flex_basis(0.0)
-                    .min_w(0.0)
-                    .gap(16.0)
-                    .child(tasks)
+                    .grow(9.)
+                    .flex_basis(0.)
+                    .min_w(0.)
+                    .gap(14.)
+                    .child(activity)
                     .child(recent),
-            )
-            .child(
-                col()
-                    .grow(9.0)
-                    .flex_basis(0.0)
-                    .min_w(0.0)
-                    .gap(16.0)
-                    .child(focus)
-                    .child(activity),
             )
     } else {
         col()
             .w_full()
-            .gap(16.0)
+            .gap(14.)
             .child(tasks)
-            .child(focus)
             .child(activity)
             .child(recent)
     };
@@ -996,6 +979,7 @@ pub fn view(state: &State, cx: &mut Cx<State>) -> El {
         Button::Secondary,
         true,
         |_, tx| {
+            tx.scroll_into_view("task-title");
             tx.focus("task-title", true);
         },
     )
@@ -1025,7 +1009,7 @@ pub fn view(state: &State, cx: &mut Cx<State>) -> El {
                 .center_y()
                 .justify_between()
                 .gap(10.0)
-                .child(heading("Workspace", 1, TITLE))
+                .child(heading("Your day", 1, TITLE))
                 .child(new_task),
         );
     if let Some(error) = &state.storage_error {
@@ -1044,7 +1028,19 @@ pub fn view(state: &State, cx: &mut Cx<State>) -> El {
         }
         body = body.child(notice);
     }
-    body = body.child(panel().child(summary)).child(columns);
+    let task_summary = row()
+        .w_full()
+        .center_y()
+        .justify_between()
+        .gap(8.)
+        .px(2.)
+        .child(label(
+            format!("{done}/{} tasks completed", state.tasks().len()),
+            LABEL,
+            MUTED,
+        ))
+        .child(label(format!("{} planned", duration(planned)), META, MUTED));
+    body = body.child(hero).child(task_summary).child(columns);
     let mut root = col()
         .on_key_preview(palette::handle_shortcut)
         .w_full()

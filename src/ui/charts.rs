@@ -1,9 +1,11 @@
 use rune::{El, LineCap, Shape, canvas_with, col, el, row};
 
-use super::{ACCENT, ACTIVE, BORDER, INK, LABEL, META, MUTED, color, duration, label};
+use super::{
+    ACTIVE, BORDER, CONTROL_BORDER, DATA, INK, LABEL, META, MUTED, color, duration, label,
+};
 use crate::workspace::{State, TimeBucket};
 
-const SHARE_COLORS: [&str; 5] = ["#99c0ff", "#5c8cd3", "#43679c", "#adbcd4", "#69768a"];
+const SHARE_TONES: [&str; 5] = [INK, DATA, "#8c8c8c", "#656565", CONTROL_BORDER];
 
 fn ranked(totals: &[u64]) -> Vec<(usize, u64)> {
     let mut entries: Vec<_> = totals
@@ -42,7 +44,7 @@ pub(super) fn bars(state: &State, totals: &[u64], total: u64) -> El {
                         el().w_frac(seconds as f32 / total as f32)
                             .h_full()
                             .radius(2.5)
-                            .fill(color(ACCENT)),
+                            .fill(color(DATA)),
                     ),
                 ),
         );
@@ -66,7 +68,7 @@ pub(super) fn share(state: &State, totals: &[u64], total: u64) -> El {
 
     let mut legend = col().w_full().gap(8.0);
     let mut stack = row().w_full().h(16.0).radius(4.0).clip_rounded(4.0);
-    for ((title, seconds), tone) in groups.into_iter().zip(SHARE_COLORS) {
+    for ((title, seconds), tone) in groups.into_iter().zip(SHARE_TONES) {
         let fraction = seconds as f64 / total as f64;
         let percent = 100.0 * fraction;
         stack = stack.child(el().w_frac(fraction as f32).h_full().fill(color(tone)));
@@ -132,7 +134,7 @@ pub(super) fn trend(buckets: &[TimeBucket]) -> El {
                 shape = shape.rounded_rect(
                     [x, baseline - bar_height, bar_width, bar_height],
                     2.0,
-                    color(ACCENT),
+                    color(DATA),
                 );
             }
         }

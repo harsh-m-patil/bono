@@ -6,37 +6,34 @@ mod timeline;
 use chrono::{Local, NaiveDate};
 use icons::{Icon, dial, icon};
 use rune::edit::{Key, KeyEvent};
-use rune::{Color, Cursor, Cx, El, ScrollSpec, TextStyle, Tx, col, el, row, text, text_input};
+use rune::{Color, Cursor, Cx, El, ScrollSpec, TextStyle, Tx, col, el, row, text};
 
 use crate::workspace::{Chart, Filter, Period, State, Task};
 
-const BACKGROUND: &str = "#0d1015";
-const SURFACE: &str = "#151a22";
-const HOVER: &str = "#202837";
-const ACTIVE: &str = "#293345";
-const BORDER: &str = "#303c4d";
-const CONTROL_BORDER: &str = "#495b74";
-const INK: &str = "#f0f4fa";
-const MUTED: &str = "#a8b3c5";
-const ACCENT: &str = "#99c0ff";
-const ACCENT_HOVER: &str = "#b7d3ff";
-const ACCENT_PRESSED: &str = "#7cabf1";
-const ACCENT_INK: &str = "#10213c";
-const ACCENT_SURFACE: &str = "#203552";
-const FOCUS_SURFACE: &str = "#151f30";
-const FOCUS_BORDER: &str = "#364e71";
-const ERROR: &str = "#ffaaa5";
+const BACKGROUND: &str = "#000000";
+const SURFACE: &str = "#111111";
+const HOVER: &str = "#1a1a1a";
+const ACTIVE: &str = "#292929";
+const BORDER: &str = "#262626";
+const CONTROL_BORDER: &str = "#454545";
+const INK: &str = "#ededed";
+const MUTED: &str = "#a1a1a1";
+const ACCENT: &str = "#fafafa";
+const ACCENT_HOVER: &str = "#e5e5e5";
+const ACCENT_PRESSED: &str = "#cccccc";
+const ACCENT_INK: &str = "#0a0a0a";
+const ACCENT_SURFACE: &str = "#282828";
+const DATA: &str = "#c0c0c0";
 
-const TITLE: TextStyle = TextStyle::new(39.0, 600.0).tracking(-1.9).lh(46.0);
-const HEADING: TextStyle = TextStyle::new(17.0, 600.0).tracking(-0.35).lh(23.0);
+const HEADING: TextStyle = TextStyle::new(17.0, 600.0).tracking(-0.3).lh(23.0);
 const BODY: TextStyle = TextStyle::new(14.0, 400.0).lh(20.0);
 const LABEL: TextStyle = TextStyle::new(13.0, 500.0).lh(18.0);
 const META: TextStyle = TextStyle::new(12.0, 400.0).mono().lh(18.0);
-const FIGURE: TextStyle = TextStyle::new(23.0, 500.0).mono().tracking(-1.0).lh(30.0);
-const TIMER: TextStyle = TextStyle::new(43.0, 500.0).mono().tracking(-1.9).lh(51.0);
+const FIGURE: TextStyle = TextStyle::new(32.0, 500.0).tracking(-1.5).lh(38.0);
+const TIMER: TextStyle = TextStyle::new(24.0, 500.0).mono().tracking(-1.3).lh(31.0);
 
 fn color(token: &str) -> Color {
-    rune::color::hex(token).expect("valid Geist color token")
+    rune::color::hex(token).expect("valid interface color")
 }
 
 fn label(value: impl Into<String>, style: TextStyle, tone: &str) -> El {
@@ -87,15 +84,16 @@ fn button_frame(
     let (fill, hover, pressed, border) = if primary {
         (ACCENT, ACCENT_HOVER, ACCENT_PRESSED, ACCENT)
     } else if kind == Button::Selected {
-        (ACTIVE, HOVER, ACTIVE, CONTROL_BORDER)
+        (ACTIVE, CONTROL_BORDER, HOVER, CONTROL_BORDER)
     } else if kind == Button::Quiet {
         (SURFACE, HOVER, ACTIVE, SURFACE)
     } else {
-        (SURFACE, HOVER, ACTIVE, CONTROL_BORDER)
+        (HOVER, ACTIVE, SURFACE, BORDER)
     };
     let control = el()
         .key(key)
         .role("button")
+        .press_on_return()
         .label(caption)
         .disabled(!enabled)
         .focusable(enabled)
@@ -103,7 +101,7 @@ fn button_frame(
         .h(36.0)
         .px(12.0)
         .center()
-        .radius(7.0)
+        .radius(10.0)
         .fill(color(fill))
         .border(1.0, color(border));
     if enabled {
@@ -111,6 +109,7 @@ fn button_frame(
             .cursor(Cursor::Pointer)
             .hover_fill(color(hover))
             .press_fill(color(pressed))
+            .press_scale(0.97)
             .on_press(press)
     } else {
         control
@@ -138,13 +137,16 @@ fn tab(
         },
     )
     .checked(selected)
+    .h(30.0)
+    .px(10.0)
+    .radius(8.0)
 }
 
 fn panel() -> El {
     col()
         .w_full()
         .min_w(0.0)
-        .radius(14.0)
+        .radius(20.0)
         .border(1.0, color(BORDER))
         .fill(color(SURFACE))
 }
@@ -171,7 +173,13 @@ fn section_title(kind: Icon, caption: &str) -> El {
     row()
         .center_y()
         .gap(9.0)
-        .child(icon(kind, MUTED))
+        .child(
+            el().size(28.0, 28.0)
+                .radius(8.0)
+                .center()
+                .fill(color(HOVER))
+                .child(icon(kind, MUTED)),
+        )
         .child(heading(caption, 2, HEADING))
 }
 
@@ -186,18 +194,20 @@ fn action_icon(
         .key(key)
         .label(caption)
         .role("button")
+        .press_on_return()
         .size(34.0, 34.0)
         .center()
-        .radius(8.0)
+        .radius(17.0)
         .focusable(enabled)
         .disabled(!enabled)
         .focus_ring(2.0, 1.0, color(ACCENT))
-        .child(icon(kind, if enabled { ACCENT } else { MUTED }));
+        .child(icon(kind, if enabled { INK } else { MUTED }));
     if enabled {
         control
-            .fill(color(ACCENT_SURFACE))
+            .fill(color(HOVER))
             .hover_fill(color(ACTIVE))
             .press_fill(color(HOVER))
+            .press_scale(0.97)
             .cursor(Cursor::Pointer)
             .on_press(press)
     } else {
@@ -285,7 +295,7 @@ fn task_row(index: usize, task: &Task, state: &State) -> El {
     let height = if task.tags.is_empty() { 46.0 } else { 55.0 };
     let checkbox = el()
         .size(17.0, 17.0)
-        .radius(5.0)
+        .radius(8.5)
         .center()
         .fill(color(if task.done { ACCENT } else { BACKGROUND }))
         .border(1.0, color(if task.done { ACCENT } else { CONTROL_BORDER }));
@@ -371,7 +381,13 @@ fn task_row(index: usize, task: &Task, state: &State) -> El {
         .pr(10.0)
         .gap(7.0)
         .radius(8.0)
-        .fill(color(if selected || active { HOVER } else { SURFACE }))
+        .fill(color(if active {
+            ACCENT_SURFACE
+        } else if selected {
+            HOVER
+        } else {
+            SURFACE
+        }))
         .border_sides(
             [0.0, 0.0, 0.0, 2.0],
             color(if active {
@@ -387,123 +403,8 @@ fn task_row(index: usize, task: &Task, state: &State) -> El {
         .child(action)
 }
 
-fn task_list(state: &State) -> El {
-    let add_label = if state.editing.is_some() {
-        "Save"
-    } else {
-        "Add task"
-    };
-    let title = text_input(&state.title, BODY)
-        .key("task-title")
-        .label("Task name")
-        .placeholder(
-            if state.editing.is_some() {
-                "Edit task name"
-            } else {
-                "New task"
-            },
-            color(MUTED),
-        )
-        .color(color(INK))
-        .single_line()
-        .grow(1.0)
-        .min_w(0.0)
-        .h(36.0)
-        .px(10.0)
-        .py(8.0)
-        .radius(7.0)
-        .fill(color(BACKGROUND))
-        .border(1.0, color(CONTROL_BORDER))
-        .focus_border(color(ACCENT))
-        .on_edit(|state: &mut State| &mut state.title)
-        .on_submit(State::submit);
-    let estimate = text_input(&state.estimate, META)
-        .key("task-estimate")
-        .label("Estimated minutes, optional")
-        .placeholder("Est. min", color(MUTED))
-        .color(color(INK))
-        .single_line()
-        .w(80.0)
-        .h(36.0)
-        .px(10.0)
-        .py(9.0)
-        .radius(7.0)
-        .fill(color(BACKGROUND))
-        .border(1.0, color(CONTROL_BORDER))
-        .focus_border(color(ACCENT))
-        .on_edit(|state: &mut State| &mut state.estimate)
-        .on_submit(State::submit);
-    let submit = if state.editing.is_some() {
-        button(
-            "submit-task",
-            add_label,
-            Button::Primary,
-            true,
-            State::submit,
-        )
-    } else {
-        button_frame(
-            "submit-task",
-            add_label,
-            Button::Primary,
-            true,
-            State::submit,
-        )
-        .child(
-            row()
-                .center_y()
-                .gap(6.0)
-                .child(icon(Icon::Add, ACCENT_INK))
-                .child(label(add_label, LABEL, ACCENT_INK)),
-        )
-    };
-    let form = row()
-        .w_full()
-        .center_y()
-        .gap(8.0)
-        .child(title)
-        .child(estimate)
-        .child(submit);
-    let tags = text_input(&state.tags, BODY)
-        .key("task-tags")
-        .label("Tags, optional, separated by commas")
-        .placeholder("Tags, separated by commas", color(MUTED))
-        .color(color(INK))
-        .single_line()
-        .grow(1.0)
-        .min_w(0.0)
-        .h(32.0)
-        .px(9.0)
-        .py(6.0)
-        .radius(7.0)
-        .fill(color(BACKGROUND))
-        .border(1.0, color(CONTROL_BORDER))
-        .focus_border(color(ACCENT))
-        .on_edit(|state: &mut State| &mut state.tags)
-        .on_submit(State::submit);
-    let mut tools = col().w_full().gap(8.0).padding(16.0).child(form).child(
-        row()
-            .w_full()
-            .center_y()
-            .gap(8.0)
-            .child(icon(Icon::Tag, MUTED))
-            .child(tags),
-    );
-    if let Some(error) = state.draft_error {
-        tools = tools.child(label(error, LABEL, ERROR).key("task-error").role("alert"));
-    }
-    if state.editing.is_some() {
-        tools = tools.child(row().key("edit-actions").child(button(
-            "cancel-edit",
-            "Cancel edit",
-            Button::Quiet,
-            true,
-            |state, _| {
-                state.clear_draft();
-            },
-        )));
-    }
-    let mut list = col().w_full().min_h(166.0).px(10.0).py(8.0).gap(3.0);
+fn task_list(state: &State, done: usize, planned: u64) -> El {
+    let mut list = col().w_full().px(8.0).py(6.0).gap(2.0);
     let mut has_tasks = false;
     for (index, task) in state.tasks().iter().enumerate() {
         if state.includes_task(task) {
@@ -515,7 +416,7 @@ fn task_list(state: &State) -> El {
         let (title, help) = if state.tasks().is_empty() {
             (
                 "No tasks yet",
-                "Add a task above to plan your first focus session.",
+                "Add a task to plan your first focus session.",
             )
         } else if state.tag_filter.is_some() {
             ("No matching tasks", "Try another tag or task status.")
@@ -532,8 +433,8 @@ fn task_list(state: &State) -> El {
                 .key("empty-tasks")
                 .w_full()
                 .items_center()
-                .padding(22.0)
-                .gap(8.0)
+                .padding(18.0)
+                .gap(6.0)
                 .child(
                     el().size(34.0, 34.0)
                         .radius(10.0)
@@ -542,21 +443,48 @@ fn task_list(state: &State) -> El {
                         .child(icon(Icon::Tasks, ACCENT)),
                 )
                 .child(label(title, HEADING, INK))
-                .child(label(help, BODY, MUTED)),
+                .child(label(help, BODY, MUTED))
+                .children(state.tasks().is_empty().then(|| {
+                    button(
+                        "empty-new-task",
+                        "New task",
+                        Button::Secondary,
+                        true,
+                        palette::new_task,
+                    )
+                })),
         );
     }
     panel()
+        .key("task-queue")
         .child(
             row()
                 .w_full()
                 .center_y()
                 .justify_between()
                 .gap(8.0)
-                .padding(16.0)
-                .child(section_title(Icon::Tasks, "Task queue"))
+                .padding(12.0)
+                .child(
+                    col()
+                        .min_w(0.0)
+                        .gap(2.0)
+                        .child(section_title(Icon::Tasks, "Task queue"))
+                        .child(
+                            label(
+                                format!(
+                                    "{done}/{} done · {} planned",
+                                    state.tasks().len(),
+                                    duration(planned)
+                                ),
+                                META,
+                                MUTED,
+                            )
+                            .truncate_fade(),
+                        ),
+                )
                 .child(
                     row()
-                        .gap(3.0)
+                        .gap(2.0)
                         .child(tab(
                             "Open",
                             "filter-open",
@@ -578,8 +506,6 @@ fn task_list(state: &State) -> El {
                 ),
         )
         .child(divider())
-        .child(tools)
-        .child(divider())
         .child(tag_filters(state))
         .child(list)
 }
@@ -591,171 +517,191 @@ fn focus_panel(state: &State, today: NaiveDate) -> El {
     let estimate = task
         .and_then(|task| task.planned_minutes)
         .map(|minutes| u64::from(minutes) * 60);
-    let detail = task.map_or("Choose a task to start", |task| task.title.as_str());
-    let timer_button = if active.is_some() {
-        button(
-            "stop-timer",
-            "Stop and log",
-            Button::Primary,
-            true,
-            |state, _| state.stop(),
-        )
+    let can_start = task.is_some_and(|task| !task.done);
+    let (status, detail) = match task {
+        Some(task) if active.is_some() => ("Focusing", task.title.as_str()),
+        Some(task) if can_start => ("Ready", task.title.as_str()),
+        Some(task) => ("Completed", task.title.as_str()),
+        None => ("Idle", "Choose a task to start"),
+    };
+    let running = active.is_some();
+    let (key, caption, symbol, press): (_, _, _, fn(&mut State, &mut Tx)) = if running {
+        ("stop-timer", "Stop and log", Icon::Stop, |state, _| {
+            state.stop()
+        })
     } else {
-        button(
-            "start-timer",
-            "Start focus",
-            Button::Primary,
-            task.is_some_and(|task| !task.done),
-            State::start,
-        )
+        ("start-timer", "Start focus", Icon::Play, State::start)
     };
-    let mut actions = row().gap(8.0).child(timer_button);
+    let mut actions = col().w_full().gap(6.0).child(
+        button_frame(key, caption, Button::Primary, running || can_start, press)
+            .w_full()
+            .h(34.0)
+            .px(7.0)
+            .child(
+                row()
+                    .center_y()
+                    .gap(7.0)
+                    .child(icon(
+                        symbol,
+                        if running || can_start {
+                            ACCENT_INK
+                        } else {
+                            MUTED
+                        },
+                    ))
+                    .child(label(
+                        caption,
+                        LABEL,
+                        if running || can_start {
+                            ACCENT_INK
+                        } else {
+                            MUTED
+                        },
+                    )),
+            ),
+    );
     if let Some(index) = target {
-        actions = actions.child(button(
-            "edit-task",
-            "Edit task",
-            Button::Secondary,
-            state.editing.is_none(),
-            move |state, tx| state.edit(index, tx),
-        ));
+        actions = actions.child(
+            button(
+                "edit-task",
+                "Edit task",
+                Button::Secondary,
+                true,
+                move |state, tx| palette::edit_task(state, tx, index),
+            )
+            .h(32.0),
+        );
     }
-    let status = match (active, task) {
-        (Some(_), _) => "In progress",
-        (None, Some(task)) if !task.done => "Ready",
-        _ => "Idle",
-    };
     let progress = estimate
         .filter(|&seconds| seconds != 0)
-        .map_or(0.0, |seconds| state.seconds as f32 / seconds as f32);
-    let dial_center = if estimate.is_some() {
-        label(
-            format!("{:.0}%", progress.min(1.0) * 100.0),
-            META,
-            if active.is_some() { ACCENT } else { MUTED },
-        )
-        .role("group")
-        .label("Estimate progress")
-    } else {
-        icon(Icon::Clock, MUTED)
+        .map(|seconds| state.seconds as f32 / seconds as f32);
+    let dial_fraction = progress.unwrap_or((state.seconds % 60) as f32 / 60.0);
+    let dial_caption = match (estimate, progress) {
+        (Some(seconds), Some(progress)) if running => {
+            format!("{:.0}% of {}", progress * 100.0, duration(seconds))
+        }
+        (Some(seconds), _) => format!("{} estimate", duration(seconds)),
+        _ => "Elapsed".into(),
     };
-    panel()
-        .fill(color(FOCUS_SURFACE))
-        .border(1.0, color(FOCUS_BORDER))
-        .linear_gradient(
-            0.88,
-            [(0.0, color(FOCUS_SURFACE)), (1.0, color(ACCENT_SURFACE))],
+    let dial_center = col()
+        .items_center()
+        .gap(1.0)
+        .child(
+            label(elapsed(state.seconds), TIMER, INK)
+                .key("elapsed")
+                .max_lines(1),
         )
-        .padding(17.0)
-        .gap(10.0)
-        .justify_between()
+        .child(label(dial_caption, LABEL, MUTED));
+    let mut task_detail = col().w_full().gap(2.0).child(
+        label(detail, BODY, if task.is_some() { INK } else { MUTED })
+            .w_full()
+            .max_lines(2),
+    );
+    if let Some(index) = target {
+        task_detail = task_detail.child(label(
+            format!("{} today", duration(state.task_time_on(index, today))),
+            META,
+            MUTED,
+        ));
+    }
+    panel()
+        .key("focus-panel")
+        .border(1.0, color(if running { MUTED } else { BORDER }))
+        .linear_gradient(0.9, [(0.0, color(HOVER)), (1.0, color(SURFACE))])
+        .padding(12.0)
+        .gap(8.0)
         .child(
             row()
                 .w_full()
                 .justify_between()
                 .center_y()
-                .child(section_title(Icon::Clock, "Focus session"))
+                .gap(8.0)
+                .child(section_title(Icon::Clock, "Focus timer"))
                 .child(
-                    el().h(24.0)
-                        .px(8.0)
-                        .radius(6.0)
-                        .center()
-                        .fill(color(if active.is_some() {
-                            ACCENT_SURFACE
-                        } else {
-                            HOVER
-                        }))
-                        .child(label(
-                            status,
-                            LABEL,
-                            if active.is_some() { ACCENT } else { MUTED },
-                        )),
+                    row()
+                        .h(25.0)
+                        .px(9.0)
+                        .gap(6.0)
+                        .center_y()
+                        .radius(12.5)
+                        .fill(color(if running { ACCENT_SURFACE } else { HOVER }))
+                        .child(
+                            el().size(6.0, 6.0)
+                                .radius(3.0)
+                                .fill(color(if running || can_start { ACCENT } else { MUTED })),
+                        )
+                        .child(label(status, LABEL, if running { ACCENT } else { MUTED })),
                 ),
         )
         .child(
             row()
                 .w_full()
                 .center_y()
-                .justify_between()
-                .gap(8.0)
+                .gap(12.0)
+                .child(dial(dial_fraction, running, dial_center))
                 .child(
                     col()
-                        .min_w(0.0)
                         .grow(1.0)
-                        .child(
-                            label(elapsed(state.seconds), TIMER, INK)
-                                .key("elapsed")
-                                .max_lines(1),
-                        )
-                        .child(
-                            label(detail, BODY, if task.is_some() { INK } else { MUTED })
-                                .max_lines(1),
-                        )
-                        .child(label(
-                            estimate.map_or("No estimate".into(), |seconds| {
-                                format!("{} estimated", duration(seconds))
-                            }),
-                            META,
-                            MUTED,
-                        )),
-                )
-                .child(dial(progress, dial_center)),
+                        .min_w(0.0)
+                        .gap(10.0)
+                        .child(task_detail)
+                        .child(actions),
+                ),
         )
-        .child(actions)
-        .child(if let Some(index) = target {
-            col().w_full().gap(8.).child(divider()).child(
-                row()
-                    .w_full()
-                    .justify_between()
-                    .center_y()
-                    .gap(6.)
-                    .child(label("On this task today", LABEL, MUTED))
-                    .child(label(
-                        duration(state.task_time_on(index, today)),
-                        META,
-                        ACCENT,
-                    )),
-            )
-        } else {
-            el()
-        })
 }
 
 fn recent_sessions(state: &State, today: NaiveDate) -> El {
-    let mut entries = col().w_full().px(16.0).py(8.0);
+    let mut entries = col().w_full().px(8.0).pb(8.0).gap(2.0);
     let mut sessions = state.recent_sessions().take(4).peekable();
     if sessions.peek().is_none() {
-        entries = entries.py(16.0).child(
+        entries = entries.px(16.0).pb(16.0).child(
             label("Finished focus sessions appear here.", BODY, MUTED).key("empty-sessions"),
         );
     }
-    for (index, task, date, seconds) in sessions {
-        let date = if date.date_naive() == today {
-            format!("Today, {}", date.format("%H:%M"))
+    for (index, task, start, seconds) in sessions {
+        let day = start.date_naive();
+        let when = if day == today {
+            format!("Today, {}", start.format("%H:%M"))
         } else {
-            date.format("%b %-d, %H:%M").to_string()
+            start.format("%b %-d, %H:%M").to_string()
         };
+        let length = duration(seconds);
         entries = entries.child(
             row()
                 .key(format!("recent-{index}"))
+                .role("button")
+                .label(format!("View session for {}, {when}, {length}", task.title))
+                .focusable(true)
+                .press_on_return()
+                .focus_ring(2.0, -1.0, color(ACCENT))
+                .cursor(Cursor::Pointer)
+                .hover_fill(color(HOVER))
+                .press_fill(color(ACTIVE))
+                .on_press(move |state: &mut State, tx: &mut Tx| {
+                    timeline::show_session(state, today, day, index, tx);
+                })
                 .w_full()
-                .h(43.0)
+                .h(48.0)
+                .px(8.0)
+                .radius(10.0)
                 .center_y()
                 .gap(10.0)
                 .child(
-                    el().size(26.0, 26.0)
+                    el().size(28.0, 28.0)
                         .center()
-                        .radius(7.0)
+                        .radius(8.0)
                         .fill(color(HOVER))
                         .child(icon(Icon::Clock, MUTED)),
                 )
                 .child(
-                    label(&task.title, BODY, INK)
+                    col()
                         .grow(1.0)
                         .min_w(0.0)
-                        .truncate_fade(),
+                        .child(label(&task.title, LABEL, INK).w_full().truncate_fade())
+                        .child(label(when, META, MUTED)),
                 )
-                .child(label(date, META, MUTED))
-                .child(label(duration(seconds), META, ACCENT)),
+                .child(label(length, META, DATA))
+                .child(icon(Icon::Chevron, MUTED)),
         );
     }
     panel()
@@ -766,7 +712,6 @@ fn recent_sessions(state: &State, today: NaiveDate) -> El {
                 .py(13.0)
                 .child(section_title(Icon::Clock, "Recent sessions")),
         )
-        .child(divider())
         .child(entries)
 }
 
@@ -788,65 +733,77 @@ fn breakdown(state: &State, totals: &[u64], total: u64, today: chrono::NaiveDate
         .child(
             col()
                 .w_full()
-                .gap(8.0)
-                .padding(16.0)
+                .gap(10.0)
+                .px(16.0)
+                .pt(14.0)
+                .pb(10.0)
                 .child(
                     row()
                         .w_full()
                         .justify_between()
                         .center_y()
+                        .gap(6.0)
                         .child(section_title(Icon::Chart, "Time breakdown"))
-                        .child(label(duration(total), FIGURE, INK)),
+                        .child(
+                            label(duration(total), FIGURE, INK)
+                                .shrink()
+                                .min_w(0.0)
+                                .truncate_fade(),
+                        ),
                 )
                 .child(
                     row()
-                        .gap(3.0)
-                        .child(tab(
-                            "Today",
-                            "period-today",
-                            state.period == Period::Today,
-                            |state, _| state.period = Period::Today,
-                        ))
-                        .child(tab(
-                            "7 days",
-                            "period-week",
-                            state.period == Period::Week,
-                            |state, _| state.period = Period::Week,
-                        ))
-                        .child(tab(
-                            "All time",
-                            "period-all",
-                            state.period == Period::All,
-                            |state, _| state.period = Period::All,
-                        )),
+                        .w_full()
+                        .flex_wrap()
+                        .justify_between()
+                        .gap(6.0)
+                        .child(
+                            row()
+                                .gap(2.0)
+                                .child(tab(
+                                    "Today",
+                                    "period-today",
+                                    state.period == Period::Today,
+                                    |state, _| state.period = Period::Today,
+                                ))
+                                .child(tab(
+                                    "7 days",
+                                    "period-week",
+                                    state.period == Period::Week,
+                                    |state, _| state.period = Period::Week,
+                                ))
+                                .child(tab(
+                                    "All time",
+                                    "period-all",
+                                    state.period == Period::All,
+                                    |state, _| state.period = Period::All,
+                                )),
+                        )
+                        .child(
+                            row()
+                                .gap(2.0)
+                                .child(tab(
+                                    "Bars",
+                                    "chart-bars",
+                                    state.chart == Chart::Bars,
+                                    |state, _| state.chart = Chart::Bars,
+                                ))
+                                .child(tab(
+                                    "Share",
+                                    "chart-share",
+                                    state.chart == Chart::Share,
+                                    |state, _| state.chart = Chart::Share,
+                                ))
+                                .child(tab(
+                                    "Trend",
+                                    "chart-trend",
+                                    state.chart == Chart::Trend,
+                                    |state, _| state.chart = Chart::Trend,
+                                )),
+                        ),
                 ),
         )
         .child(divider())
-        .child(
-            row()
-                .w_full()
-                .gap(3.0)
-                .px(16.0)
-                .py(6.0)
-                .child(tab(
-                    "Bars",
-                    "chart-bars",
-                    state.chart == Chart::Bars,
-                    |state, _| state.chart = Chart::Bars,
-                ))
-                .child(tab(
-                    "Share",
-                    "chart-share",
-                    state.chart == Chart::Share,
-                    |state, _| state.chart = Chart::Share,
-                ))
-                .child(tab(
-                    "Trend",
-                    "chart-trend",
-                    state.chart == Chart::Trend,
-                    |state, _| state.chart = Chart::Trend,
-                )),
-        )
         .child(content.key(match state.chart {
             Chart::Bars => "view-bars",
             Chart::Share => "view-share",
@@ -854,66 +811,82 @@ fn breakdown(state: &State, totals: &[u64], total: u64, today: chrono::NaiveDate
         }))
 }
 
+fn command_shortcut(key: &KeyEvent, letter: char) -> bool {
+    !key.mods.alt
+        && !key.mods.shift
+        && (key.is_command(letter)
+            || ((key.mods.ctrl || key.mods.logo)
+                && matches!(&key.key, Key::Text(value)
+                    if value.len() == 1
+                        && value.as_bytes()[0].eq_ignore_ascii_case(&(letter as u8)))))
+}
+
 pub fn on_key(state: &mut State, key: &KeyEvent, tx: &mut Tx) -> bool {
-    if palette::handle_shortcut(state, key, tx) {
-        return true;
-    }
-    if state.palette.open {
-        return false;
-    }
-    if key.is_command('n') {
-        tx.instant();
-        tx.scroll_into_view("task-title");
-        tx.focus("task-title", true);
-        return true;
-    }
-    if key.key == Key::Escape && state.editing.is_some() {
-        tx.instant();
-        state.clear_draft();
-        tx.focus("task-title", true);
-        return true;
-    }
-    false
+    palette::handle_shortcut(state, key, tx)
 }
 
 pub fn view(state: &State, cx: &mut Cx<State>) -> El {
-    let wide = cx.window_size().0 >= 860.0;
-    let gutter = if wide { 30.0 } else { 18.0 };
+    let width = cx.window_size().0;
+    let wide = width >= 880.0;
+    let compact = width < 620.0;
+    let gutter = if wide { 20.0 } else { 12.0 };
     let now = Local::now();
     let today = now.date_naive();
-    let date = today.format("%a, %b %-d").to_string();
+    let date = today
+        .format(if compact { "%b %-d" } else { "%A, %B %-d" })
+        .to_string();
+    let shortcut = if cfg!(target_os = "macos") {
+        "⌘ N"
+    } else {
+        "Ctrl+N"
+    };
     let header = row()
         .w_full()
-        .max_w(1280.0)
-        .h(54.0)
+        .max_w(1600.0)
+        .h(52.0)
         .px(gutter)
+        .gap(10.0)
         .justify_between()
         .center_y()
         .child(
             row()
                 .center_y()
-                .gap(9.0)
+                .gap(8.0)
                 .child(
-                    el().size(27.0, 27.0)
+                    el().size(25.0, 25.0)
                         .radius(7.0)
                         .fill(color(ACCENT))
                         .center()
                         .child(icon(Icon::Logo, ACCENT_INK)),
                 )
-                .child(label("Bono", HEADING, INK)),
+                .child(heading("Bono", 1, HEADING))
+                .child(el().w(1.0).h(16.0).fill(color(BORDER)))
+                .child(label(date, LABEL, MUTED)),
         )
         .child(
             row()
                 .center_y()
-                .gap(14.0)
+                .gap(6.0)
+                .child(palette::trigger(compact).h(34.0).px(9.0))
                 .child(
-                    row()
-                        .center_y()
-                        .gap(7.0)
-                        .child(icon(Icon::Calendar, MUTED))
-                        .child(label(date, META, MUTED)),
-                )
-                .child(palette::trigger()),
+                    button_frame(
+                        "new-task",
+                        "New task",
+                        Button::Primary,
+                        true,
+                        palette::new_task,
+                    )
+                    .h(34.0)
+                    .px(9.0)
+                    .child(
+                        row()
+                            .center_y()
+                            .gap(6.0)
+                            .child(icon(Icon::Add, ACCENT_INK))
+                            .child(label("New task", LABEL, ACCENT_INK))
+                            .children((!compact).then(|| label(shortcut, META, "#525252"))),
+                    ),
+                ),
         );
 
     let totals = state.totals(today);
@@ -925,98 +898,51 @@ pub fn view(state: &State, cx: &mut Cx<State>) -> El {
         .map(|task| u64::from(task.planned_minutes.unwrap_or_default()) * 60)
         .sum();
     let done = state.tasks().iter().filter(|task| task.done).count();
-    let tasks = task_list(state);
+    let tasks = task_list(state, done, planned);
     let focus = focus_panel(state, today);
     let activity = breakdown(state, &totals, tracked, today);
     let recent = recent_sessions(state, today);
     let day = timeline::view(state, now);
-    let hero = if cx.window_size().0 >= 1040.0 {
+    let dashboard = if wide {
         row()
             .w_full()
-            .gap(14.)
-            .items_stretch()
-            .child(col().grow(1.).min_w(0.).child(day.grow(1.)))
-            .child(col().w(348.).min_w(348.).child(focus.grow(1.)))
-    } else {
-        col().w_full().gap(14.).child(day).child(focus)
-    };
-    let columns = if wide {
-        row()
-            .w_full()
-            .gap(14.)
+            .gap(12.0)
             .items_start()
-            .child(col().grow(11.).flex_basis(0.).min_w(0.).child(tasks))
             .child(
                 col()
-                    .grow(9.)
-                    .flex_basis(0.)
-                    .min_w(0.)
-                    .gap(14.)
+                    .grow(17.0)
+                    .flex_basis(0.0)
+                    .min_w(0.0)
+                    .gap(12.0)
+                    .child(day)
+                    .child(tasks),
+            )
+            .child(
+                col()
+                    .grow(10.0)
+                    .flex_basis(0.0)
+                    .min_w(316.0)
+                    .gap(12.0)
+                    .child(focus)
                     .child(activity)
                     .child(recent),
             )
     } else {
         col()
             .w_full()
-            .gap(14.)
+            .gap(12.0)
+            .child(focus)
             .child(tasks)
+            .child(day)
             .child(activity)
             .child(recent)
     };
-    let shortcut = if cfg!(target_os = "macos") {
-        "⌘ N"
-    } else {
-        "Ctrl+N"
-    };
-    let new_task_label = if state.editing.is_some() {
-        "Continue edit"
-    } else {
-        "New task"
-    };
-    let new_task = button_frame(
-        "new-task",
-        new_task_label,
-        Button::Secondary,
-        true,
-        |_, tx| {
-            tx.scroll_into_view("task-title");
-            tx.focus("task-title", true);
-        },
-    )
-    .child(
-        row()
-            .center_y()
-            .gap(9.0)
-            .child(label(new_task_label, LABEL, INK))
-            .child(
-                el().center()
-                    .px(5.0)
-                    .h(21.0)
-                    .radius(4.0)
-                    .fill(color(ACTIVE))
-                    .child(label(shortcut, META, MUTED)),
-            ),
-    );
-    let mut body = col()
-        .w_full()
-        .max_w(1280.0)
-        .px(gutter)
-        .py(22.0)
-        .gap(16.0)
-        .child(
-            row()
-                .w_full()
-                .center_y()
-                .justify_between()
-                .gap(10.0)
-                .child(heading("Your day", 1, TITLE))
-                .child(new_task),
-        );
+    let mut body = col().w_full().max_w(1600.0).px(gutter).py(12.0).gap(12.0);
     if let Some(error) = &state.storage_error {
         let mut notice = panel()
             .padding(12.0)
             .gap(8.0)
-            .child(label(error, BODY, ERROR).role("alert"));
+            .child(label(error, BODY, INK).role("alert"));
         if state.can_retry_save() {
             notice = notice.child(row().child(button(
                 "retry-save",
@@ -1028,19 +954,7 @@ pub fn view(state: &State, cx: &mut Cx<State>) -> El {
         }
         body = body.child(notice);
     }
-    let task_summary = row()
-        .w_full()
-        .center_y()
-        .justify_between()
-        .gap(8.)
-        .px(2.)
-        .child(label(
-            format!("{done}/{} tasks completed", state.tasks().len()),
-            LABEL,
-            MUTED,
-        ))
-        .child(label(format!("{} planned", duration(planned)), META, MUTED));
-    body = body.child(hero).child(task_summary).child(columns);
+    body = body.child(dashboard);
     let mut root = col()
         .on_key_preview(palette::handle_shortcut)
         .w_full()
@@ -1057,8 +971,8 @@ pub fn view(state: &State, cx: &mut Cx<State>) -> El {
                 })
                 .child(col().w_full().items_center().child(body)),
         );
-    if state.palette.open {
-        root = root.child(palette::view(state, cx.window_size().1));
+    if let Some(view) = state.palette.view {
+        root = root.child(palette::view(state, view, cx.window_size().1));
     }
     root
 }

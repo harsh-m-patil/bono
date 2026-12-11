@@ -178,9 +178,15 @@ struct Timer {
     start: f64,
 }
 
+#[derive(Clone, Copy)]
+pub enum PaletteView {
+    Search,
+    Task { back_to_search: bool },
+}
+
 #[derive(Default)]
 pub struct CommandPalette {
-    pub open: bool,
+    pub view: Option<PaletteView>,
     pub query: TextEdit,
     pub selected: usize,
     pub return_focus: Option<String>,
@@ -251,7 +257,8 @@ impl State {
         self.selected = Some(task);
     }
 
-    pub fn edit(&mut self, index: usize, tx: &mut Tx) {
+    pub fn edit(&mut self, index: usize) {
+        self.clear_draft();
         let task = &self.workspace.tasks[index];
         self.title.replace_text(&task.title);
         self.estimate.replace_text(
@@ -262,17 +269,14 @@ impl State {
         self.tags.replace_text(task.tags.join(", "));
         self.selected = Some(index);
         self.editing = Some(index);
-        self.draft_error = None;
-        tx.scroll_into_view("task-title");
-        tx.focus("task-title", true);
     }
 
-    pub fn submit(&mut self, tx: &mut Tx) {
+    pub fn submit(&mut self, tx: &mut Tx) -> bool {
         let title = self.title.text.trim();
         if title.is_empty() || title.chars().count() > 160 {
             self.draft_error = Some("Enter a task name between 1 and 160 characters.");
             tx.focus("task-title", true);
-            return;
+            return false;
         }
         let estimate = self.estimate.text.trim();
         let planned_minutes = if estimate.is_empty() {
@@ -282,7 +286,7 @@ impl State {
         } else {
             self.draft_error = Some("Enter an estimate from 1 to 1440 minutes.");
             tx.focus("task-estimate", true);
-            return;
+            return false;
         };
 
         let mut tags = Vec::new();
@@ -300,7 +304,7 @@ impl State {
             if tags.len() == 8 || tag.chars().count() > 24 {
                 self.draft_error = Some("Use up to 8 tags, with up to 24 characters each.");
                 tx.focus("task-tags", true);
-                return;
+                return false;
             }
             tags.push(tag);
         }
@@ -336,15 +340,14 @@ impl State {
                 self.filter = Filter::Open;
             }
         }
-        self.clear_draft();
         self.save();
-        tx.focus("task-title", true);
+        true
     }
 
     pub fn clear_draft(&mut self) {
-        self.title.replace_text("");
-        self.estimate.replace_text("");
-        self.tags.replace_text("");
+        self.title = TextEdit::default();
+        self.estimate = TextEdit::default();
+        self.tags = TextEdit::default();
         self.draft_error = None;
         self.editing = None;
     }

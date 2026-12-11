@@ -1,20 +1,34 @@
 use chrono::{DateTime, Local, NaiveDate};
 use rune::{Cursor, El, Shape, Tx, canvas_with, col, el, row};
 
+use super::icons::Icon;
 use super::{
-    BACKGROUND, BORDER, Button, FIGURE, FOCUS_BORDER, FOCUS_SURFACE, HEADING, INK, LABEL, META,
-    MUTED, button, color, divider, heading, label, panel,
+    ACCENT, BACKGROUND, BORDER, Button, DATA, FIGURE, HOVER, INK, LABEL, META, MUTED, button,
+    color, label, panel, section_title,
 };
 use crate::workspace::{DaySession, DayTimeline, Filter, State};
 
-const TRACK: f32 = 27.;
+const TRACK: f32 = 29.;
 const GUTTER: f32 = 6.;
-const TRACK_COLORS: [&str; 5] = ["#99c0ff", "#8fd8ed", "#a6aafa", "#87b6e3", "#839ab8"];
-const NAMED_TRACKS: usize = TRACK_COLORS.len() - 1;
+const NAMED_TRACKS: usize = 4;
 
 fn set_day(state: &mut State, today: NaiveDate, date: NaiveDate) {
     state.timeline_date = (date < today).then_some(date);
     state.timeline_session = None;
+}
+
+pub(super) fn show_session(
+    state: &mut State,
+    today: NaiveDate,
+    date: NaiveDate,
+    session: usize,
+    tx: &mut Tx,
+) {
+    tx.instant();
+    set_day(state, today, date);
+    state.timeline_session = Some(session);
+    tx.scroll_into_view("focus-timeline");
+    tx.focus("timeline-open-task", true);
 }
 
 fn reveal_task(state: &mut State, index: usize, tx: &mut Tx) {
@@ -65,14 +79,14 @@ fn plot(day: &DayTimeline, selected: Option<usize>, tracks: &[usize], rows: usiz
         let x = |fraction| GUTTER + span * fraction;
         for track in 0..rows {
             let y = track as f32 * TRACK;
-            shape = shape.rounded_rect([0., y + 3., width, TRACK - 6.], 4., color(BACKGROUND));
+            shape = shape.rounded_rect([0., y + 3., width, TRACK - 6.], 5., color(HOVER));
         }
         for pair in hours.windows(2) {
-            for index in 0..4 {
-                let fraction = pair[0] + (pair[1] - pair[0]) * index as f32 / 4.;
+            for index in 0..2 {
+                let fraction = pair[0] + (pair[1] - pair[0]) * index as f32 / 2.;
                 shape = shape.rect(
                     [x(fraction), 1., 1., height - 2.],
-                    color(BORDER).alpha(if index == 0 { 0.9 } else { 0.38 }),
+                    color(BORDER).alpha(if index == 0 { 1.0 } else { 0.45 }),
                 );
             }
         }
@@ -80,23 +94,23 @@ fn plot(day: &DayTimeline, selected: Option<usize>, tracks: &[usize], rows: usiz
         for mark in &marks {
             let [from, to] = mark.span.map(x);
             let width = (to - from).max(2.);
-            let color = color(TRACK_COLORS[mark.track]);
             let y = mark.track as f32 * TRACK;
             let highlighted = mark.running || selected == Some(mark.session);
             shape = shape.rounded_rect(
                 [from, y + 5., width, TRACK - 10.],
                 3.,
-                color.alpha(if highlighted { 1. } else { 0.67 }),
+                color(if highlighted { ACCENT } else { DATA }).alpha(if highlighted {
+                    1.
+                } else {
+                    0.7
+                }),
             );
-            if highlighted {
-                shape = shape.rounded_rect([from, y + 6., width, 2.], 1., color);
-            }
         }
         if let Some(now) = now {
             let x = x(now);
             shape = shape
-                .rect([x, 2., 1., height - 3.], color(INK))
-                .fill([[x - 4., 0.], [x + 5., 0.], [x + 0.5, 6.]], color(INK));
+                .rect([x, 2., 1., height - 3.], color(MUTED))
+                .fill([[x - 4., 0.], [x + 5., 0.], [x + 0.5, 6.]], color(MUTED));
         }
         shape
     })
@@ -239,13 +253,17 @@ pub(super) fn view(state: &State, now: DateTime<Local>) -> El {
             }
         }
     }
-    let rows = (tracks.len() + usize::from(others)).max(3);
-    let mut names = col().w(94.).min_w(94.);
-    for (index, &task) in tracks.iter().enumerate() {
-        names = names.child(track_label(&state.tasks()[task].title, TRACK_COLORS[index]));
+    let rows = if tracks.is_empty() {
+        2
+    } else {
+        tracks.len() + usize::from(others)
+    };
+    let mut names = col().w_frac(0.29).min_w(85.).max_w(180.);
+    for &task in &tracks {
+        names = names.child(track_label(&state.tasks()[task].title));
     }
     if others {
-        names = names.child(track_label("Other tasks", TRACK_COLORS[NAMED_TRACKS]));
+        names = names.child(track_label("Other tasks"));
     }
     let total = day.total();
     let count = day.sessions.len();
@@ -258,23 +276,31 @@ pub(super) fn view(state: &State, now: DateTime<Local>) -> El {
     let mut graph = col()
         .w_full()
         .key("timeline-chart")
+        .padding(10.0)
+        .radius(12.0)
+        .fill(color(BACKGROUND))
         .role("group")
         .label("Focus sessions by time of day")
         .child(
-            row().w_full().gap(8.).child(names).child(
-                col()
-                    .grow(1.)
-                    .min_w(0.)
-                    .child(track_graph)
-                    .child(axis(day.hours)),
-            ),
+            row()
+                .w_full()
+                .gap(10.)
+                .children((!tracks.is_empty()).then_some(names))
+                .child(
+                    col()
+                        .grow(1.)
+                        .min_w(0.)
+                        .child(track_graph)
+                        .child(axis(day.hours)),
+                ),
         );
     if count == 0 {
         graph = graph.child(
-            el().pin(Some(0.), Some(14.), Some(0.), None)
+            el().key("timeline-empty")
+                .pin(Some(0.), Some(15.), Some(0.), None)
                 .h(48.)
                 .center()
-                .child(label("No sessions recorded", LABEL, MUTED).role("status")),
+                .child(label("Start focus to record a session", LABEL, MUTED).role("status")),
         );
     }
     let previous = date.pred_opt();
@@ -284,32 +310,21 @@ pub(super) fn view(state: &State, now: DateTime<Local>) -> El {
     } else {
         date.format("%b %-d").to_string()
     };
-    let footer = if let Some(index) = selected {
-        session_controls(state, &day.sessions, index)
-    } else {
-        row().w_full().h(37.).center_y().child(label(
-            "Start focus on a task to put time on the timeline.",
-            LABEL,
-            MUTED,
-        ))
-    };
-
     panel()
         .key("focus-timeline")
-        .fill(color(FOCUS_SURFACE))
-        .border(1., color(FOCUS_BORDER))
+        .justify_between()
         .child(
             col()
                 .w_full()
-                .padding(15.)
-                .gap(11.)
+                .padding(12.)
+                .gap(8.)
                 .child(
                     row()
                         .w_full()
                         .center_y()
                         .justify_between()
                         .gap(8.)
-                        .child(heading("Focus timeline", 2, HEADING))
+                        .child(section_title(Icon::Calendar, "Focus timeline"))
                         .child(
                             row()
                                 .gap(5.)
@@ -382,31 +397,44 @@ pub(super) fn view(state: &State, now: DateTime<Local>) -> El {
                                 )
                                 .child(label("focused", LABEL, MUTED)),
                         )
-                        .child(label(
-                            match &day.now {
-                                Some((_, now)) => format!("Now {}", now.format("%H:%M")),
-                                None => format!(
-                                    "{count} {}",
-                                    if count == 1 { "session" } else { "sessions" }
-                                ),
-                            },
-                            META,
-                            MUTED,
-                        )),
+                        .child(
+                            row()
+                                .center_y()
+                                .gap(8.0)
+                                .child(label(
+                                    format!(
+                                        "{count} {}",
+                                        if count == 1 { "session" } else { "sessions" }
+                                    ),
+                                    META,
+                                    MUTED,
+                                ))
+                                .children(day.now.as_ref().map(|(_, now)| {
+                                    el().px(7.0).py(3.0).radius(6.0).fill(color(HOVER)).child(
+                                        label(format!("Now {}", now.format("%H:%M")), META, ACCENT),
+                                    )
+                                })),
+                        ),
                 )
                 .child(graph),
         )
-        .child(divider())
-        .child(col().w_full().px(15.).py(8.).child(footer))
+        .children(selected.map(|index| {
+            col()
+                .key("timeline-session-detail")
+                .w_full()
+                .px(14.)
+                .pb(12.)
+                .child(session_controls(state, &day.sessions, index))
+        }))
 }
 
-fn track_label(title: &str, tone: &str) -> El {
+fn track_label(title: &str) -> El {
     row()
         .w_full()
         .h(TRACK)
         .center_y()
         .gap(5.)
-        .child(el().size(7., 7.).radius(2.).fill(color(tone)))
+        .child(el().size(7., 7.).radius(2.).fill(color(DATA)))
         .child(
             label(title, LABEL, MUTED)
                 .grow(1.)

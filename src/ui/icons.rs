@@ -1,8 +1,8 @@
 use std::f32::consts::{FRAC_PI_2, TAU};
 
-use rune::{El, Shape, canvas};
+use rune::{El, LineCap, Shape, canvas};
 
-use super::{ACCENT, BORDER, color};
+use super::{ACCENT, BACKGROUND, BORDER, CONTROL_BORDER, MUTED, color};
 
 #[derive(Clone, Copy)]
 pub(super) enum Icon {
@@ -17,6 +17,7 @@ pub(super) enum Icon {
     Calendar,
     Tag,
     Search,
+    Chevron,
 }
 
 pub(super) fn icon(kind: Icon, tone: &str) -> El {
@@ -56,6 +57,7 @@ pub(super) fn icon(kind: Icon, tone: &str) -> El {
             1.3,
             ink,
         ),
+        Icon::Chevron => shape.stroke([[6., 4.], [10., 8.], [6., 12.]], 1.4, ink),
         Icon::Tag => shape
             .stroke(
                 [
@@ -92,17 +94,32 @@ fn arc(center: f32, radius: f32, fraction: f32, steps: usize) -> Vec<[f32; 2]> {
         .collect()
 }
 
-pub(super) fn dial(progress: f32, center: El) -> El {
-    const SIZE: f32 = 94.;
-    let mut shape = Shape::new().stroke(arc(47., 38., 1., 80), 2., color(BORDER));
-    if progress > 0. {
-        shape = shape.stroke(arc(47., 38., progress.min(1.), 80), 3., color(ACCENT));
+pub(super) fn dial(progress: f32, running: bool, center: El) -> El {
+    const SIZE: f32 = 144.0;
+    const CENTER: f32 = SIZE / 2.0;
+    let progress = progress.clamp(0.0, 1.0);
+    let mut shape = Shape::new()
+        .stroke(arc(CENTER, 69.0, 1.0, 120), 1.0, color(CONTROL_BORDER))
+        .fill(arc(CENTER, 66.0, 1.0, 120), color(BACKGROUND))
+        .stroke(arc(CENTER, 56.0, 1.0, 120), 1.0, color(BORDER));
+
+    if progress > 0.0 {
+        shape = shape.stroke(arc(CENTER, 69.0, progress, 120), 2.0, color(ACCENT));
     }
-    for index in 0..12 {
-        let angle = index as f32 / 12. * TAU - FRAC_PI_2;
-        let inner = if index % 3 == 0 { 42. } else { 44. };
-        let point = |radius: f32| [47. + radius * angle.cos(), 47. + radius * angle.sin()];
-        shape = shape.stroke([point(inner), point(46.)], 1., color(BORDER));
+
+    let ticks = (progress * 60.0).floor() as usize;
+    for index in 0..60 {
+        let angle = index as f32 / 60.0 * TAU - FRAC_PI_2;
+        let inner = if index % 5 == 0 { 59.0 } else { 62.0 };
+        let point = |radius: f32| [CENTER + radius * angle.cos(), CENTER + radius * angle.sin()];
+        let tone = if index < ticks || (running && index == 0) {
+            ACCENT
+        } else if index % 5 == 0 {
+            MUTED
+        } else {
+            CONTROL_BORDER
+        };
+        shape = shape.line(point(inner), point(65.0), 1.25, LineCap::Round, color(tone));
     }
     rune::el()
         .size(SIZE, SIZE)
